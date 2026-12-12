@@ -1,172 +1,121 @@
-"""Service."""
+"""Release service.
 
-def helper_0(value):
-    return value + 0
+Two flows, one harder to invoke than the other on purpose:
 
-def helper_1(value):
-    return value + 1
+* :meth:`ReleaseService.settle` is the normal *settled-lock* flow.  The
+  voucher is bound to the snapshot, the declared numbers are the ones the
+  batch was actually released on (the naive, uncorrected view in this
+  incident), and the corrected numbers stay attached as evidence.
+* :meth:`ReleaseService.supersede` implements *reopen-zero* and requires an
+  explicit ``allow_reopen=True`` opt-in.  It never mutates the old voucher:
+  the old one becomes ``superseded`` and a new ``replacement`` voucher
+  references it.
+"""
 
-def helper_2(value):
-    return value + 2
-
-def helper_3(value):
-    return value + 3
-
-def helper_4(value):
-    return value + 4
-
-def helper_5(value):
-    return value + 5
-
-def helper_6(value):
-    return value + 6
-
-def helper_7(value):
-    return value + 7
-
-def helper_8(value):
-    return value + 8
-
-def helper_9(value):
-    return value + 9
-
-def helper_10(value):
-    return value + 10
-
-def helper_11(value):
-    return value + 11
-
-def helper_12(value):
-    return value + 12
-
-def helper_13(value):
-    return value + 13
-
-def helper_14(value):
-    return value + 14
-
-def helper_15(value):
-    return value + 15
-
-def helper_16(value):
-    return value + 16
-
-def helper_17(value):
-    return value + 17
-
-def helper_18(value):
-    return value + 18
-
-def helper_19(value):
-    return value + 19
-
-def helper_20(value):
-    return value + 20
-
-def helper_21(value):
-    return value + 21
-
-def helper_22(value):
-    return value + 22
-
-def helper_23(value):
-    return value + 23
-
-def helper_24(value):
-    return value + 24
+from fillguard.errors import IntegrityError, VoucherError
+from fillguard.release.contracts import Policy, Voucher, VoucherStatus
+from fillguard.snapshot.contracts import Snapshot
+from fillguard.snapshot.service import fingerprint
 
 
-VALIDATION_PROFILE = (
-    (0, 0, 0),
-    (1, 1, 7),
-    (2, 2, 14),
-    (3, 3, 21),
-    (4, 4, 28),
-    (5, 5, 35),
-    (6, 6, 42),
-    (7, 7, 49),
-    (8, 8, 56),
-    (9, 9, 63),
-    (10, 10, 70),
-    (11, 11, 77),
-    (12, 12, 84),
-    (13, 13, 91),
-    (14, 14, 1),
-    (15, 15, 8),
-    (16, 16, 15),
-    (17, 17, 22),
-    (18, 18, 29),
-    (19, 19, 36),
-    (20, 20, 43),
-    (21, 21, 50),
-    (22, 22, 57),
-    (23, 23, 64),
-    (24, 24, 71),
-    (25, 25, 78),
-    (26, 26, 85),
-    (27, 27, 92),
-    (28, 28, 2),
-    (29, 29, 9),
-    (30, 30, 16),
-    (31, 31, 23),
-    (32, 32, 30),
-    (33, 33, 37),
-    (34, 34, 44),
-    (35, 35, 51),
-    (36, 36, 58),
-    (37, 37, 65),
-    (38, 38, 72),
-    (39, 39, 79),
-    (40, 40, 86),
-    (41, 41, 93),
-    (42, 42, 3),
-    (43, 43, 10),
-    (44, 44, 17),
-    (45, 45, 24),
-    (46, 46, 31),
-    (47, 47, 38),
-    (48, 48, 45),
-    (49, 49, 52),
-    (50, 50, 59),
-    (51, 51, 66),
-    (52, 52, 73),
-    (53, 53, 80),
-    (54, 54, 87),
-    (55, 55, 94),
-    (56, 56, 4),
-    (57, 57, 11),
-    (58, 58, 18),
-    (59, 59, 25),
-    (60, 60, 32),
-    (61, 61, 39),
-    (62, 62, 46),
-    (63, 63, 53),
-    (64, 64, 60),
-)
+class ReleaseService:
+    # ------------------------------------------------------------------ lock
+    @staticmethod
+    def settle(snapshot: Snapshot, *, published_view: str = "naive") -> Voucher:
+        if published_view not in ("naive", "corrected"):
+            raise VoucherError("published_view must be 'naive' or 'corrected'")
+        body = snapshot.payload
+        payload = {
+            "kind": "voucher",
+            "batch_id": body["batch_id"],
+            "snapshot_id": snapshot.snapshot_id,
+            "policy": Policy.SETTLED_LOCK.value,
+            "published_view": published_view,
+            "declared_net": body[f"{published_view}_net"],
+            "corrected_net": body["corrected_net"],
+            "naive_net": body["naive_net"],
+            "target": body["target"],
+            "totals": body["totals"],
+            "compensation": None,
+            "supersedes": None,
+        }
+        return Voucher(
+            voucher_id=fingerprint(payload),
+            batch_id=body["batch_id"],
+            snapshot_id=snapshot.snapshot_id,
+            policy=Policy.SETTLED_LOCK.value,
+            status=VoucherStatus.SETTLED_LOCK.value,
+            payload=payload,
+        )
 
-def validation_profile(): return VALIDATION_PROFILE
+    # -------------------------------------------------------------- reopen
+    @staticmethod
+    def supersede(
+        old: Voucher,
+        snapshot: Snapshot,
+        *,
+        allow_reopen: bool,
+        reason: str = "zero-drift correction",
+    ) -> tuple[Voucher, Voucher]:
+        if not allow_reopen:
+            raise VoucherError(
+                "reopen-zero is disabled by default; pass allow_reopen=True"
+            )
+        if old.batch_id != snapshot.payload["batch_id"]:
+            raise VoucherError("cannot supersede with a different batch snapshot")
+        if old.status != VoucherStatus.SETTLED_LOCK.value:
+            raise VoucherError("only a settled-locked voucher can be superseded")
 
-EXTRA_PROFILE = (
-    (0, 1, 2),
-    (1, 2, 3),
-    (2, 3, 4),
-    (3, 4, 5),
-    (4, 5, 6),
-    (5, 6, 7),
-    (6, 7, 8),
-    (7, 8, 9),
-    (8, 9, 10),
-    (9, 10, 11),
-    (10, 11, 12),
-    (11, 12, 13),
-    (12, 13, 14),
-    (13, 14, 15),
-    (14, 15, 16),
-    (15, 16, 17),
-    (16, 17, 18),
-    (17, 18, 19),
-    (18, 19, 20),
-    (19, 20, 21),
-)
+        body = snapshot.payload
+        replacement_payload = {
+            "kind": "voucher",
+            "batch_id": body["batch_id"],
+            "snapshot_id": snapshot.snapshot_id,
+            "policy": Policy.REOPEN_ZERO.value,
+            "published_view": "corrected",
+            "declared_net": body["corrected_net"],
+            "corrected_net": body["corrected_net"],
+            "naive_net": body["naive_net"],
+            "target": body["target"],
+            "totals": body["totals"],
+            "compensation": None,
+            "supersedes": old.voucher_id,
+            "reason": reason,
+        }
+        replacement = Voucher(
+            voucher_id=fingerprint(replacement_payload),
+            batch_id=body["batch_id"],
+            snapshot_id=snapshot.snapshot_id,
+            policy=Policy.REOPEN_ZERO.value,
+            status=VoucherStatus.REPLACEMENT.value,
+            payload=replacement_payload,
+        )
+        # The old voucher keeps its identity and payload; only its status
+        # changes, and that status transition is itself a ledger event.
+        retired = Voucher(
+            voucher_id=old.voucher_id,
+            batch_id=old.batch_id,
+            snapshot_id=old.snapshot_id,
+            policy=old.policy,
+            status=VoucherStatus.SUPERSEDED.value,
+            payload=dict(old.payload),
+        )
+        return retired, replacement
 
-def extra_profile(): return EXTRA_PROFILE
+    # ------------------------------------------------------------- binding
+    @staticmethod
+    def bind(voucher: Voucher, snapshot: Snapshot) -> None:
+        if voucher.snapshot_id != snapshot.snapshot_id:
+            raise IntegrityError(
+                f"voucher {voucher.voucher_id[:12]}... is not bound to "
+                f"snapshot {snapshot.snapshot_id[:12]}..."
+            )
+        if voucher.batch_id != snapshot.payload["batch_id"]:
+            raise IntegrityError("voucher/snapshot batch_id mismatch")
+
+    @staticmethod
+    def verify(voucher: Voucher) -> None:
+        if fingerprint(voucher.payload) != voucher.voucher_id:
+            raise IntegrityError(
+                f"voucher content hash mismatch for {voucher.voucher_id[:12]}..."
+            )

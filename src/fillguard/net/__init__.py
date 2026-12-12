@@ -1,1 +1,1 @@
-"""Business module."""
+"""Net-weight evaluation and partition conservation."""

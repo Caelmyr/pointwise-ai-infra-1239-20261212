@@ -1,172 +1,178 @@
-"""Service."""
+"""Acceptance coverage: the four mandatory invariants as executable checks.
 
-def helper_0(value):
-    return value + 0
+1. partition conservation — gross = tare + zero drift + corrected net,
+   per sample and at batch total;
+2. tare/zero not mixed — distinct types and distinct ledger fields;
+3. voucher binding — every voucher hash-verifies and is bound to exactly
+   the snapshot it was issued from;
+4. restart state — closing and reopening the database reproduces the same
+   state and the hash chain still verifies.
+"""
 
-def helper_1(value):
-    return value + 1
+import tempfile
+from pathlib import Path
 
-def helper_2(value):
-    return value + 2
-
-def helper_3(value):
-    return value + 3
-
-def helper_4(value):
-    return value + 4
-
-def helper_5(value):
-    return value + 5
-
-def helper_6(value):
-    return value + 6
-
-def helper_7(value):
-    return value + 7
-
-def helper_8(value):
-    return value + 8
-
-def helper_9(value):
-    return value + 9
-
-def helper_10(value):
-    return value + 10
-
-def helper_11(value):
-    return value + 11
-
-def helper_12(value):
-    return value + 12
-
-def helper_13(value):
-    return value + 13
-
-def helper_14(value):
-    return value + 14
-
-def helper_15(value):
-    return value + 15
-
-def helper_16(value):
-    return value + 16
-
-def helper_17(value):
-    return value + 17
-
-def helper_18(value):
-    return value + 18
-
-def helper_19(value):
-    return value + 19
-
-def helper_20(value):
-    return value + 20
-
-def helper_21(value):
-    return value + 21
-
-def helper_22(value):
-    return value + 22
-
-def helper_23(value):
-    return value + 23
-
-def helper_24(value):
-    return value + 24
+from fillguard.errors import FillGuardError
+from fillguard.ledger.service import Ledger
+from fillguard.net.contracts import NetBatch
+from fillguard.release.service import ReleaseService
+from fillguard.snapshot.service import SnapshotService
+from fillguard.tare.contracts import Tare, ZeroDrift
+from fillguard.workbench import Workbench
 
 
-VALIDATION_PROFILE = (
-    (0, 0, 0),
-    (1, 1, 7),
-    (2, 2, 14),
-    (3, 3, 21),
-    (4, 4, 28),
-    (5, 5, 35),
-    (6, 6, 42),
-    (7, 7, 49),
-    (8, 8, 56),
-    (9, 9, 63),
-    (10, 10, 70),
-    (11, 11, 77),
-    (12, 12, 84),
-    (13, 13, 91),
-    (14, 14, 1),
-    (15, 15, 8),
-    (16, 16, 15),
-    (17, 17, 22),
-    (18, 18, 29),
-    (19, 19, 36),
-    (20, 20, 43),
-    (21, 21, 50),
-    (22, 22, 57),
-    (23, 23, 64),
-    (24, 24, 71),
-    (25, 25, 78),
-    (26, 26, 85),
-    (27, 27, 92),
-    (28, 28, 2),
-    (29, 29, 9),
-    (30, 30, 16),
-    (31, 31, 23),
-    (32, 32, 30),
-    (33, 33, 37),
-    (34, 34, 44),
-    (35, 35, 51),
-    (36, 36, 58),
-    (37, 37, 65),
-    (38, 38, 72),
-    (39, 39, 79),
-    (40, 40, 86),
-    (41, 41, 93),
-    (42, 42, 3),
-    (43, 43, 10),
-    (44, 44, 17),
-    (45, 45, 24),
-    (46, 46, 31),
-    (47, 47, 38),
-    (48, 48, 45),
-    (49, 49, 52),
-    (50, 50, 59),
-    (51, 51, 66),
-    (52, 52, 73),
-    (53, 53, 80),
-    (54, 54, 87),
-    (55, 55, 94),
-    (56, 56, 4),
-    (57, 57, 11),
-    (58, 58, 18),
-    (59, 59, 25),
-    (60, 60, 32),
-    (61, 61, 39),
-    (62, 62, 46),
-    (63, 63, 53),
-    (64, 64, 60),
-)
+def _check(name: str, fn) -> dict:
+    try:
+        detail = fn()
+        return {"check": name, "ok": True, "detail": detail}
+    except FillGuardError as exc:
+        return {"check": name, "ok": False, "detail": {"error": str(exc)}}
+    except (AssertionError, TypeError) as exc:
+        return {"check": name, "ok": False, "detail": {"error": str(exc)}}
 
-def validation_profile(): return VALIDATION_PROFILE
 
-EXTRA_PROFILE = (
-    (0, 1, 2),
-    (1, 2, 3),
-    (2, 3, 4),
-    (3, 4, 5),
-    (4, 5, 6),
-    (5, 6, 7),
-    (6, 7, 8),
-    (7, 8, 9),
-    (8, 9, 10),
-    (9, 10, 11),
-    (10, 11, 12),
-    (11, 12, 13),
-    (12, 13, 14),
-    (13, 14, 15),
-    (14, 15, 16),
-    (15, 16, 17),
-    (16, 17, 18),
-    (17, 18, 19),
-    (18, 19, 20),
-    (19, 20, 21),
-)
+class CoverageService:
+    # 1 ------------------------------------------------------- conservation
+    @staticmethod
+    def check_conservation(net_batches) -> dict:
+        def run():
+            results = []
+            for batch in net_batches:
+                n = len(batch.samples)
+                for s in batch.samples:
+                    # The exact split: no mass is created or hidden.
+                    assert s.gross == batch.tare + batch.zero_drift + s.corrected_net
+                    assert s.naive_net == s.gross - batch.tare
+                    assert s.corrected_net == s.naive_net - batch.zero_drift
+                totals = batch.totals()
+                assert totals["gross_total"] == (
+                    batch.tare * n
+                    + batch.zero_drift * n
+                    + totals["corrected_total"]
+                )
+                results.append(
+                    {"batch_id": batch.batch_id, "totals": totals, "samples": n}
+                )
+            return {"batches_checked": len(results), "batches": results}
 
-def extra_profile(): return EXTRA_PROFILE
+        return _check("partition_conservation", run)
+
+    # 2 ------------------------------------------------- tare/zero separate
+    @staticmethod
+    def check_tare_zero_separate(tare: Tare, drift: ZeroDrift) -> dict:
+        def run():
+            # Type-level separation: feeding one where the other belongs
+            # must fail, proving the concepts cannot be interchanged.
+            try:
+                TareServiceRef.remove_tare(1000, drift)
+                raise AssertionError("Tare accepted a ZeroDrift instance")
+            except TypeError:
+                pass
+            try:
+                TareServiceRef.apply_zero_correction(900, tare)
+                raise AssertionError("ZeroDrift slot accepted a Tare instance")
+            except TypeError:
+                pass
+
+            # Value-level separation: the two stay independent quantities.
+            assert tare.value != drift.value or tare.value == 0
+            assert drift.correction() == -drift.value
+            return {
+                "tare": tare.to_dict(),
+                "zero_drift": drift.to_dict(),
+                "type_confusion_rejected": True,
+            }
+
+        return _check("tare_zero_not_mixed", run)
+
+    # 3 ----------------------------------------------------- voucher binding
+    @staticmethod
+    def check_voucher_binding(ledger: Ledger) -> dict:
+        def run():
+            checked = []
+            rows = ledger.conn.execute(
+                "SELECT voucher_id FROM vouchers ORDER BY rowid"
+            ).fetchall()
+            for row in rows:
+                voucher = ledger.get_voucher(row["voucher_id"])
+                ReleaseService.verify(voucher)
+                snapshot = ledger.get_snapshot(voucher.snapshot_id)
+                assert snapshot is not None, "bound snapshot missing"
+                SnapshotService.verify(snapshot)
+                ReleaseService.bind(voucher, snapshot)
+                checked.append(
+                    {
+                        "voucher_id": voucher.voucher_id,
+                        "snapshot_id": voucher.snapshot_id,
+                        "batch_id": voucher.batch_id,
+                        "status": voucher.status,
+                    }
+                )
+            return {"vouchers_checked": len(checked), "vouchers": checked}
+
+        return _check("voucher_binding", run)
+
+    # 4 --------------------------------------------------------- restart
+    @staticmethod
+    def check_restart_state(workbench: Workbench, db_path) -> dict:
+        def run():
+            before = workbench.status()
+            workbench.close()
+
+            reopened = Workbench(db_path)
+            # Constructor already ran verify_chain; run it again explicitly.
+            chain = reopened.ledger.verify_chain()
+            after = reopened.status()
+            assert before["batches"] == after["batches"]
+            assert before["vouchers"] == after["vouchers"]
+            assert before["compensations"] == after["compensations"]
+            assert before["config"] == after["config"]
+            return {"chain": chain, "state_reproduced": True}
+
+        return _check("restart_state", run)
+
+    # ------------------------------------------------------------- suite
+    @classmethod
+    def acceptance_suite(
+        cls,
+        *,
+        net_batches: list[NetBatch],
+        tare: Tare,
+        drift: ZeroDrift,
+        workbench: Workbench,
+        db_path,
+    ) -> dict:
+        checks = [
+            cls.check_conservation(net_batches),
+            cls.check_tare_zero_separate(tare, drift),
+            cls.check_voucher_binding(workbench.ledger),
+            cls.check_restart_state(workbench, db_path),
+        ]
+        return {
+            "ok": all(c["ok"] for c in checks),
+            "checks": checks,
+        }
+
+
+def acceptance_suite(*, net_batches, tare, drift, workbench, db_path) -> dict:
+    """Module-level entry point used by demo/fuzz and the CLI."""
+    return CoverageService.acceptance_suite(
+        net_batches=net_batches,
+        tare=tare,
+        drift=drift,
+        workbench=workbench,
+        db_path=db_path,
+    )
+
+
+# Indirect import to avoid a circular module import at package import time.
+from fillguard.tare.service import TareService as TareServiceRef  # noqa: E402
+
+
+def temp_db() -> str:
+    """Return a fresh temporary database path for tests/fuzzing."""
+    handle = tempfile.NamedTemporaryFile(prefix="fillguard-", suffix=".db", delete=False)
+    path = Path(handle.name)
+    handle.close()
+    path.unlink()  # Ledger creates the file itself
+    return str(path)

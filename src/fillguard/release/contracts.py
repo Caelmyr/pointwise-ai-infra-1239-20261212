@@ -1,32 +1,53 @@
-"""Contracts."""
+"""Release contracts: batch vouchers and the two release policies."""
 
-FIELD_0 = 0
-FIELD_1 = 1
-FIELD_2 = 2
-FIELD_3 = 3
-FIELD_4 = 4
-FIELD_5 = 5
-FIELD_6 = 6
-FIELD_7 = 7
-FIELD_8 = 8
-FIELD_9 = 9
-FIELD_10 = 10
-FIELD_11 = 11
-FIELD_12 = 12
-FIELD_13 = 13
-FIELD_14 = 14
-FIELD_15 = 15
-FIELD_16 = 16
-FIELD_17 = 17
-FIELD_18 = 18
-FIELD_19 = 19
-FIELD_20 = 20
-FIELD_21 = 21
-FIELD_22 = 22
-FIELD_23 = 23
-FIELD_24 = 24
-FIELD_25 = 25
-FIELD_26 = 26
-FIELD_27 = 27
-FIELD_28 = 28
-FIELD_29 = 29
+from dataclasses import dataclass
+from enum import Enum
+
+
+class Policy(str, Enum):
+    """How a published batch is handled once a calibration error is found."""
+
+    SETTLED_LOCK = "settled-lock"
+    """Old release stays valid and immutable; the bias is compensated next batch."""
+
+    REOPEN_ZERO = "reopen-zero"
+    """Old release is superseded by a replacement voucher (emergency only)."""
+
+
+class VoucherStatus(str, Enum):
+    SETTLED_LOCK = "settled-locked"
+    SUPERSEDED = "superseded"
+    REPLACEMENT = "replacement"
+
+
+@dataclass(frozen=True, slots=True)
+class Voucher:
+    """An immutable release certificate bound to one batch snapshot."""
+
+    voucher_id: str
+    batch_id: str
+    snapshot_id: str
+    policy: str
+    status: str
+    payload: dict
+
+    def to_dict(self) -> dict:
+        return {
+            "voucher_id": self.voucher_id,
+            "batch_id": self.batch_id,
+            "snapshot_id": self.snapshot_id,
+            "policy": self.policy,
+            "status": self.status,
+            "payload": self.payload,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Voucher":
+        return cls(
+            voucher_id=data["voucher_id"],
+            batch_id=data["batch_id"],
+            snapshot_id=data["snapshot_id"],
+            policy=data["policy"],
+            status=data["status"],
+            payload=dict(data["payload"]),
+        )

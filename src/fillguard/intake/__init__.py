@@ -1,1 +1,1 @@
-"""Business module."""
+"""Raw gross-weight intake."""

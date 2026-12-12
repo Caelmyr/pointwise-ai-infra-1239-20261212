@@ -1,1 +1,1 @@
-"""Business module."""
+"""Executable acceptance checks."""

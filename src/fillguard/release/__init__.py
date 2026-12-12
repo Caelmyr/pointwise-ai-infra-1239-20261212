@@ -1,1 +1,1 @@
-"""Business module."""
+"""Batch release vouchers and lifecycle policies."""

@@ -1,32 +1,15 @@
-"""Contracts."""
+"""Acceptance coverage contracts: structured check results."""
 
-FIELD_0 = 0
-FIELD_1 = 1
-FIELD_2 = 2
-FIELD_3 = 3
-FIELD_4 = 4
-FIELD_5 = 5
-FIELD_6 = 6
-FIELD_7 = 7
-FIELD_8 = 8
-FIELD_9 = 9
-FIELD_10 = 10
-FIELD_11 = 11
-FIELD_12 = 12
-FIELD_13 = 13
-FIELD_14 = 14
-FIELD_15 = 15
-FIELD_16 = 16
-FIELD_17 = 17
-FIELD_18 = 18
-FIELD_19 = 19
-FIELD_20 = 20
-FIELD_21 = 21
-FIELD_22 = 22
-FIELD_23 = 23
-FIELD_24 = 24
-FIELD_25 = 25
-FIELD_26 = 26
-FIELD_27 = 27
-FIELD_28 = 28
-FIELD_29 = 29
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptanceCheck:
+    """One acceptance invariant and its evaluation outcome."""
+
+    check: str
+    ok: bool
+    detail: dict
+
+    def to_dict(self) -> dict:
+        return {"check": self.check, "ok": self.ok, "detail": self.detail}

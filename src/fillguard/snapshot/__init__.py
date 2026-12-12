@@ -1,1 +1,1 @@
-"""Business module."""
+"""Content-fingerprinted batch snapshots."""

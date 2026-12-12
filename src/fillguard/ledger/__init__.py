@@ -1,1 +1,1 @@
-"""Business module."""
+"""Append-only hash-chained SQLite ledger."""
